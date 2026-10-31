@@ -15,6 +15,9 @@ require_once 'OIDCConfig.php';
 // 引入日志类
 require_once 'Logger.php';
 
+// 引入ID Token校验类
+require_once 'IDTokenVerifier.php';
+
 // 创建日志实例
 $logger = new Logger(null, true);
 
@@ -277,21 +280,32 @@ if (isset($tokenData['expires_in'])) {
     $_SESSION['token_expires'] = time() + $tokenData['expires_in'];
 }
 
-// 解析ID Token（如果存在）
+// 校验并解析ID Token（如果存在）：必须验签，未通过校验的 claims 一律不使用
 $userInfo = [];
 if (isset($tokenData['id_token'])) {
-    $idTokenParts = explode('.', $tokenData['id_token']);
-    if (count($idTokenParts) >= 2) {
-        $payload = base64_decode(strtr($idTokenParts[1], '-_', '+/'));
-        $idTokenClaims = json_decode($payload, true);
-        if ($idTokenClaims) {
-            $userInfo = $idTokenClaims;
-            $logger->info('ID Token claims parsed', [
-                'sub' => isset($userInfo['sub']) ? $userInfo['sub'] : 'N/A',
-                'iss' => isset($userInfo['iss']) ? $userInfo['iss'] : 'N/A',
-                'aud' => isset($userInfo['aud']) ? $userInfo['aud'] : 'N/A',
-            ]);
-        }
+    try {
+        $verifier = new IDTokenVerifier(
+            $oidcConfig->getIssuer(),
+            $oidcConfig->getClientId(),
+            $oidcConfig->getJwksUri()
+        );
+        $idTokenClaims = $verifier->verify(
+            $tokenData['id_token'],
+            isset($_SESSION['oauth_nonce']) ? $_SESSION['oauth_nonce'] : null
+        );
+        $userInfo = $idTokenClaims;
+        $logger->info('ID Token verified', [
+            'sub' => isset($userInfo['sub']) ? $userInfo['sub'] : 'N/A',
+            'iss' => isset($userInfo['iss']) ? $userInfo['iss'] : 'N/A',
+            'aud' => isset($userInfo['aud']) ? $userInfo['aud'] : 'N/A',
+        ]);
+    } catch (Exception $e) {
+        $logger->error('ID Token verification failed', [
+            'error' => $e->getMessage(),
+        ]);
+        handleError('ID Token 校验失败: ' . $e->getMessage(), 401, $logger, [
+            'error' => $e->getMessage(),
+        ]);
     }
 }
 
