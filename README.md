@@ -339,6 +339,26 @@ $logger = new Logger(null, false);  // 第二个参数设为false
 | `clear()` | 清空日志文件 |
 | `readRecent($lines)` | 读取最近的日志 |
 
+## 单文件 SDK 示例（sdk/php_demo.php）
+
+[`sdk/php_demo.php`](sdk/php_demo.php) 是一个单文件对接示例，演示：
+
+- PKCE（S256）生成与校验
+- 授权码流程（state 防 CSRF）
+- 授权码换令牌（公共客户端，无 client_secret）
+- 获取 `/oidc/userinfo` 与 `/api/me` 用户信息
+
+运行：
+
+```bash
+set CATOAUTH_CLIENT_ID=your-client-id
+set CATOAUTH_REDIRECT_URI=http://127.0.0.1:8001/php_demo.php?action=callback
+php -S 127.0.0.1:8001 sdk/php_demo.php
+```
+
+> Windows 本地若 curl 报 CA 证书错误，可设置 `CATOAUTH_CA_BUNDLE` 指向 `cacert.pem`。
+> CatOauth 开启 `enforce` 灰度后，`client_id` 需在 `oauth_clients` 表登记，且 `redirect_uri` 必须与登记值完全一致。
+
 ## 许可证
 
 MIT License
