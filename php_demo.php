@@ -5,17 +5,20 @@
  * 运行：
  *   set CATOAUTH_CLIENT_ID=demo
  *   set CATOAUTH_REDIRECT_URI=http://127.0.0.1:8000/php_demo.php?action=callback
+ *   set CATOAUTH_CLIENT_SECRET=your-client-secret   （可选，服务端配置了密钥时必填）
  *   php -S 127.0.0.1:8000 php_demo.php
  *
  * 对接须知（CatOauth 当前策略）：
- * 1. 公共客户端：无 client_secret，令牌请求表单里必须带 client_id。
- * 2. 灰度 enforce 开启后，client_id 必须已在 oauth_clients 表登记，
+ * 1. 公共客户端：未配置 client_secret，令牌请求表单里必须带 client_id。
+ * 2. 机密客户端：服务端为该 client_id 配置密钥后，本示例需设置 CATOAUTH_CLIENT_SECRET，
+ *    默认使用 client_secret_basic（可设 CATOAUTH_TOKEN_AUTH_METHOD=client_secret_post）。
+ * 3. 灰度 enforce（正式）模式下，所有客户端都必须配置密钥、client_id 必须已登记，
  *    redirect_uri 与登记值必须完全一致。
- * 3. 推荐始终使用 PKCE（S256）；force_pkce=1 的客户端强制要求。
- * 4. scope：openid profile email username avatar
+ * 4. 推荐始终使用 PKCE（S256）；force_pkce=1 的客户端强制要求。
+ * 5. scope：openid profile email username avatar
  *    - /oidc/userinfo -> sub / name / preferred_username / picture / email / email_verified
  *    - /api/me        -> id / username / nickname / email / avatar
- * 5. Windows 本地调试时若 curl 报 “self-signed certificate in certificate chain”，
+ * 6. Windows 本地调试时若 curl 报 “self-signed certificate in certificate chain”，
  *    说明 PHP 未配置 CA 根证书：下载 cacert.pem 后设置环境变量
  *    CATOAUTH_CA_BUNDLE=C:\path\to\cacert.pem（或在 php.ini 配置 curl.cainfo）。
  */
@@ -26,6 +29,8 @@ session_start();
 final class CatOAuthClient
 {
     private string $clientId;
+    private ?string $clientSecret;
+    private string $tokenAuthMethod;
     private string $redirectUri;
     private string $issuer;
     private string $scope;
@@ -34,9 +39,13 @@ final class CatOAuthClient
         string $clientId,
         string $redirectUri,
         string $issuer = 'https://oauth.lwcat.cn',
-        string $scope = 'openid profile email'
+        string $scope = 'openid profile email',
+        ?string $clientSecret = null,
+        string $tokenAuthMethod = 'client_secret_basic'
     ) {
         $this->clientId = $clientId;
+        $this->clientSecret = ($clientSecret !== null && $clientSecret !== '') ? $clientSecret : null;
+        $this->tokenAuthMethod = $tokenAuthMethod;
         $this->redirectUri = $redirectUri;
         $this->issuer = rtrim($issuer, '/');
         $this->scope = $scope;
@@ -65,16 +74,27 @@ final class CatOAuthClient
         return $this->issuer . '/oauth/authorize?' . http_build_query($params);
     }
 
-    /** 2. 授权码换令牌 */
+    /** 2. 授权码换令牌（公共客户端 / 机密客户端自动切换） */
     public function exchangeCode(string $code, string $codeVerifier): array
     {
-        $payload = $this->postForm($this->issuer . '/oauth/token', [
+        $data = [
             'grant_type' => 'authorization_code',
             'code' => $code,
             'redirect_uri' => $this->redirectUri,
-            'client_id' => $this->clientId, // 公共客户端必填
             'code_verifier' => $codeVerifier,
-        ]);
+        ];
+        $headers = [];
+        if ($this->clientSecret === null) {
+            $data['client_id'] = $this->clientId; // 公共客户端必填
+        } elseif ($this->tokenAuthMethod === 'client_secret_post') {
+            $data['client_id'] = $this->clientId;
+            $data['client_secret'] = $this->clientSecret;
+        } else {
+            // RFC 6749 §2.3.1：client_id / client_secret 先做 URL 编码再拼 Basic
+            $basic = rawurlencode($this->clientId) . ':' . rawurlencode($this->clientSecret);
+            $headers[] = 'Authorization: Basic ' . base64_encode($basic);
+        }
+        $payload = $this->postForm($this->issuer . '/oauth/token', $data, $headers);
         if (!isset($payload['access_token'])) {
             throw new RuntimeException('换取令牌失败: ' . json_encode($payload, JSON_UNESCAPED_UNICODE));
         }
@@ -105,7 +125,7 @@ final class CatOAuthClient
         }
     }
 
-    private function postForm(string $url, array $data): array
+    private function postForm(string $url, array $data, array $extraHeaders = []): array
     {
         $ch = curl_init($url);
         curl_setopt_array($ch, [
@@ -113,7 +133,7 @@ final class CatOAuthClient
             CURLOPT_POSTFIELDS => http_build_query($data),
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => 15,
-            CURLOPT_HTTPHEADER => ['Accept: application/json'],
+            CURLOPT_HTTPHEADER => array_merge(['Accept: application/json'], $extraHeaders),
         ]);
         $this->applySslOptions($ch);
         $body = curl_exec($ch);
@@ -161,8 +181,10 @@ $clientId = getenv('CATOAUTH_CLIENT_ID') ?: 'demo';
 $redirectUri = getenv('CATOAUTH_REDIRECT_URI')
     ?: 'http://127.0.0.1:8000/php_demo.php?action=callback';
 $issuer = getenv('CATOAUTH_ISSUER') ?: 'https://oauth.lwcat.cn';
+$clientSecret = getenv('CATOAUTH_CLIENT_SECRET') ?: null;
+$tokenAuthMethod = getenv('CATOAUTH_TOKEN_AUTH_METHOD') ?: 'client_secret_basic';
 $oauth = new CatOAuthClient($clientId, $redirectUri, $issuer,
-    'openid profile email username avatar');
+    'openid profile email username avatar', $clientSecret, $tokenAuthMethod);
 
 $action = $_GET['action'] ?? 'index';
 
